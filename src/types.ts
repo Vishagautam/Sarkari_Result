@@ -18,6 +18,25 @@ export interface SarkariNotification {
   officialLink: string;
   details?: string; // Rich markdown or description of vacancy breakdown
   trending?: boolean; // Whether it is a highly searched / hot vacancy
+  source?: string;
+  isNew?: boolean;
+}
+
+export type UpdateCategory =
+  | 'Result'
+  | 'Admit Card'
+  | 'Latest Job'
+  | 'Answer Key'
+  | 'Syllabus'
+  | 'Admission';
+
+export interface UpdateItem {
+  title: string;
+  url: string;
+  category: UpdateCategory;
+  fetchedAt: string;
+  isNew: boolean;
+  source?: string;
 }
 
 export interface ChatMessage {

@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { SarkariNotification } from '../types';
-import { Search, MapPin, Calendar, Award, BookOpen, Clock, FileText, CheckCircle2, ChevronRight, ExternalLink, Bookmark, ShieldAlert, BadgeInfo } from 'lucide-react';
+import { SarkariNotification, UpdateCategory, UpdateItem } from '../types';
+import { Search, Calendar, BookOpen, Clock, FileText, CheckCircle2, ExternalLink, Bookmark, ShieldAlert, BadgeInfo } from 'lucide-react';
 
 interface PageViewsProps {
   activeTab: string;
   jobs: SarkariNotification[];
+  updates?: UpdateItem[];
   bookmarkedIds: string[];
   onToggleBookmark: (id: string, e: React.MouseEvent) => void;
   onSelectJob: (job: SarkariNotification) => void;
@@ -12,9 +13,19 @@ interface PageViewsProps {
   setSearchQuery: (query: string) => void;
 }
 
+function getSourceSite(urlStr: string, explicitSource?: string): string {
+  if (explicitSource) return explicitSource;
+  try {
+    return new URL(urlStr).hostname.replace(/^www\./, '');
+  } catch {
+    return 'sarkariresult.com.cm';
+  }
+}
+
 export default function PageViews({
   activeTab,
   jobs,
+  updates = [],
   bookmarkedIds,
   onToggleBookmark,
   onSelectJob,
@@ -24,47 +35,47 @@ export default function PageViews({
   const [internalSearch, setInternalSearch] = useState('');
 
   // Determine core filter based on active tab
-  let filterType = '';
+  let filterType: SarkariNotification['type'] = 'job';
+  let updateCategory: UpdateCategory = 'Latest Job';
   let pageTitle = '';
   let pageDescription = '';
   let headerColor = '';
-  let badgeColor = '';
 
   switch (activeTab) {
     case 'jobs':
       filterType = 'job';
+      updateCategory = 'Latest Job';
       pageTitle = 'Latest Online Application Forms 2026';
       pageDescription = 'Apply online for the latest active Indian Government job vacancies, state/central recruitment portals, and public sector openings.';
       headerColor = 'bg-[#2e7d32]'; // Sleek Forest Green
-      badgeColor = 'bg-green-150 text-green-800 border-green-200';
       break;
     case 'results':
       filterType = 'result';
+      updateCategory = 'Result';
       pageTitle = 'Government Recruitment Exam Results 2026';
       pageDescription = 'Access officially declared written test results, competitive exam scores, merit lists, and department allocation schedules.';
       headerColor = 'bg-[#1565c0]'; // Sleek Royal Blue
-      badgeColor = 'bg-blue-50 text-blue-800 border-blue-150';
       break;
     case 'admit':
       filterType = 'admit-card';
+      updateCategory = 'Admit Card';
       pageTitle = 'Download Hall Ticket / Admit Card 2026';
       pageDescription = 'Immediate link portals to fetch official exam center maps, candidate seat schedules, and digital admit cards.';
       headerColor = 'bg-[#c62828]'; // Sleek Dark Saffron / Crimson
-      badgeColor = 'bg-red-50 text-red-800 border-red-100';
       break;
     case 'answer-keys':
       filterType = 'answer-key';
+      updateCategory = 'Answer Key';
       pageTitle = 'Official Exam Answer Keys & Response Sheets';
       pageDescription = 'Verify your answers against correct sheets released by recruit boards. Raise objections prior to final merit calculations.';
       headerColor = 'bg-amber-800';
-      badgeColor = 'bg-amber-50 text-amber-800 border-amber-100';
       break;
     case 'syllabus':
       filterType = 'syllabus';
+      updateCategory = 'Syllabus';
       pageTitle = 'Official Exam Syllabus & Pattern Guides';
       pageDescription = 'Download detailed syllabus breakdowns, mark weight distributions, and selection boards pattern structures.';
       headerColor = 'bg-violet-800';
-      badgeColor = 'bg-violet-50 text-violet-800 border-violet-100';
       break;
     default:
       return null;
@@ -72,16 +83,51 @@ export default function PageViews({
 
   // Filter items based on activeTab type and search keywords (supporting both top bar and page-specific filter state)
   const combinedSearch = (searchQuery || internalSearch).toLowerCase();
-  const filteredItems = jobs.filter(item => {
-    const matchesTab = item.type === filterType;
-    const matchesSearch = combinedSearch 
-      ? item.title.toLowerCase().includes(combinedSearch) || 
-        item.authority.toLowerCase().includes(combinedSearch) || 
-        (item.postName && item.postName.toLowerCase().includes(combinedSearch)) ||
-        (item.qualification && item.qualification.toLowerCase().includes(combinedSearch))
-      : true;
-    return matchesTab && matchesSearch;
-  });
+
+  const matchingUpdates = updates
+    .filter((u) => {
+      if (u.category !== updateCategory) return false;
+      if (!combinedSearch) return true;
+      return (
+        u.title.toLowerCase().includes(combinedSearch) ||
+        (u.source && u.source.toLowerCase().includes(combinedSearch))
+      );
+    })
+    .map((u): SarkariNotification => {
+      const site = getSourceSite(u.url, u.source);
+      let slugId = `update-${u.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 60)}`;
+      try {
+        const p = new URL(u.url).pathname.replace(/^\/+|\/+$/g, '');
+        if (p) slugId = `update-${p.replace(/[^a-zA-Z0-9_-]+/g, '-')}`;
+      } catch {
+        // fallback id
+      }
+      return {
+        id: slugId,
+        title: u.title,
+        authority: site,
+        type: filterType,
+        qualification: 'Check official notification for complete eligibility criteria',
+        status: filterType === 'result' || filterType === 'answer-key' ? 'declared' : filterType === 'admit-card' ? 'released' : 'active',
+        officialLink: u.url,
+        details: `Live update synced from ${site} (${u.category}).`,
+        source: site,
+        isNew: u.isNew,
+      };
+    });
+
+  const filteredItems = matchingUpdates.length > 0
+    ? matchingUpdates
+    : jobs.filter(item => {
+        const matchesTab = item.type === filterType;
+        const matchesSearch = combinedSearch
+          ? item.title.toLowerCase().includes(combinedSearch) ||
+            item.authority.toLowerCase().includes(combinedSearch) ||
+            (item.postName && item.postName.toLowerCase().includes(combinedSearch)) ||
+            (item.qualification && item.qualification.toLowerCase().includes(combinedSearch))
+          : true;
+        return matchesTab && matchesSearch;
+      });
 
   return (
     <div className="space-y-6">
@@ -187,6 +233,21 @@ export default function PageViews({
                   {item.title}
                 </h3>
 
+                {/* Source Link */}
+                <div className="mt-2 flex items-center gap-1 text-[10px] text-slate-500 font-semibold">
+                  <span>Source:</span>
+                  <a
+                    href={item.officialLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="text-indigo-600 hover:text-indigo-800 hover:underline inline-flex items-center gap-0.5 truncate"
+                  >
+                    <span className="truncate">{getSourceSite(item.officialLink, item.source)}</span>
+                    <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+                  </a>
+                </div>
+
                 {/* Authority Badge Tag */}
                 {item.postName && (
                   <p className="text-xs font-semibold text-slate-500 mt-2 line-clamp-1">
@@ -196,7 +257,7 @@ export default function PageViews({
 
                 {/* Qualification Check */}
                 {item.qualification && (
-                  <div className="mt-3.5 p-2 bg-slate-50 border border-slate-150/80 rounded flex items-center space-x-2">
+                  <div className="mt-3 p-2 bg-slate-50 border border-slate-150/80 rounded flex items-center space-x-2">
                     <BookOpen className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                     <span className="text-[10px] font-bold text-slate-600 line-clamp-1">
                       {item.qualification}

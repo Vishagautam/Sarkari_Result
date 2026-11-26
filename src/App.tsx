@@ -10,7 +10,7 @@ import SidebarFaq from './components/SidebarFaq';
 import GoogleAd from './components/GoogleAd';
 import ComplianceModal from './components/ComplianceModal';
 import { SARKARI_DATA } from './data/sarkariData';
-import { EligibilityProfile, SarkariNotification } from './types';
+import { EligibilityProfile, SarkariNotification, UpdateItem } from './types';
 import { Bookmark, Sparkles, AlertCircle, HelpCircle, GraduationCap, Calendar, ShieldCheck, RefreshCw, CheckCircle, Wifi, Globe, Send, Instagram, Facebook, Youtube, Smartphone, Award, FileText, Info, Mail, AlertTriangle } from 'lucide-react';
 
 export default function App() {
@@ -21,6 +21,8 @@ export default function App() {
   
   // Dynamic live jobs feed state
   const [jobs, setJobs] = useState<SarkariNotification[]>(SARKARI_DATA);
+  const [liveUpdates, setLiveUpdates] = useState<UpdateItem[]>([]);
+  const [updatesLastSyncedAt, setUpdatesLastSyncedAt] = useState<string | null>(null);
   const [syncRunning, setSyncRunning] = useState(false);
   const [syncStatus, setSyncStatus] = useState<{ type: 'success' | 'error', message: string } | null>(null);
   const [complianceTab, setComplianceTab] = useState<'privacy' | 'terms' | 'about' | 'contact' | 'disclaimer' | null>(null);
@@ -53,32 +55,30 @@ export default function App() {
     }
   };
 
-  useEffect(() => {
-    const initialize = async () => {
-      await loadNotifications();
-      // Auto-trigger sync on mount to keep data fresh without manual button
-      try {
-        const response = await fetch('/api/sync', { method: 'POST' });
-        if (response.ok) {
-          const result = await response.json();
-          if (result.success) {
-            await loadNotifications();
-            const info = {
-              method: result.method,
-              addedCount: result.addedCount,
-              updatedCount: result.updatedCount,
-              totalCount: result.totalCount,
-              lastUpdated: result.lastUpdated
-            };
-            setLastSyncedInfo(info);
-            localStorage.setItem('sarkari_sync_info', JSON.stringify(info));
-          }
+  const loadUpdates = async () => {
+    try {
+      const response = await fetch('/api/updates');
+      if (response.ok) {
+        const data = await response.json();
+        if (Array.isArray(data.updates)) {
+          setLiveUpdates(data.updates);
+          setUpdatesLastSyncedAt(data.lastSyncedAt || null);
         }
-      } catch (err) {
-        console.error("Auto sync on load failed:", err);
       }
-    };
-    initialize();
+    } catch (err) {
+      console.error("Failed to fetch /api/updates:", err);
+    }
+  };
+
+  useEffect(() => {
+    loadNotifications();
+    loadUpdates();
+
+    const intervalId = setInterval(() => {
+      loadUpdates();
+    }, 5 * 60 * 1000);
+
+    return () => clearInterval(intervalId);
   }, []);
 
   const triggerSync = async () => {
@@ -606,6 +606,8 @@ export default function App() {
                 {/* Primary Columns Lists */}
                 <CategoryListGrid
                   jobs={jobs}
+                  updates={liveUpdates}
+                  updatesLastSyncedAt={updatesLastSyncedAt}
                   bookmarkedIds={bookmarkedIds}
                   onToggleBookmark={toggleBookmark}
                   onSelectJob={handleSelectJob}
@@ -681,6 +683,7 @@ export default function App() {
               <PageViews
                 activeTab={activeTab}
                 jobs={jobs}
+                updates={liveUpdates}
                 bookmarkedIds={bookmarkedIds}
                 onToggleBookmark={toggleBookmark}
                 onSelectJob={handleSelectJob}

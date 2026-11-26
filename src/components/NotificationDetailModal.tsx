@@ -1,6 +1,57 @@
 import React from 'react';
 import { SarkariNotification } from '../types';
-import { X, Calendar, DollarSign, Award, ArrowUpRight, HelpCircle, Briefcase, Bookmark, FileText, Hourglass, Timer, AlertTriangle, Download, Printer, ZoomIn, ZoomOut, Search, ChevronLeft, ChevronRight, Check, CalendarPlus, Share2, MessageCircle } from 'lucide-react';
+import { X, Calendar, DollarSign, Award, ArrowUpRight, HelpCircle, Briefcase, Bookmark, FileText, Hourglass, Timer, AlertTriangle, Download, Printer, ZoomIn, ZoomOut, Search, ChevronLeft, ChevronRight, Check, CalendarPlus, Share2, MessageCircle, TrendingUp } from 'lucide-react';
+import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, Cell } from 'recharts';
+
+// Helper function to parse salary range from string
+function parseSalary(salaryStr: string | undefined): { min: number; max: number; hasParsed: boolean } {
+  if (!salaryStr) return { min: 35000, max: 75000, hasParsed: false };
+
+  // Remove commas
+  const cleanStr = salaryStr.replace(/,/g, '');
+  
+  // Find all numbers in the string
+  const matches = cleanStr.match(/\d+/g);
+  if (!matches) return { min: 35000, max: 75000, hasParsed: false };
+
+  // Filter numbers to find ones that look like salary values (e.g. between 10000 and 350000)
+  const numbers = matches.map(Number).filter(n => n >= 10000 && n <= 350000);
+
+  if (numbers.length >= 2) {
+    const sorted = [...numbers].sort((a, b) => a - b);
+    return { min: sorted[0], max: sorted[sorted.length - 1], hasParsed: true };
+  } else if (numbers.length === 1) {
+    const val = numbers[0];
+    return { min: val, max: Math.round(val * 1.5), hasParsed: true };
+  }
+
+  // Fallback based on Pay Level keywords
+  const levelMatch = salaryStr.match(/Level\s*([0-9]+)/i);
+  if (levelMatch) {
+    const level = parseInt(levelMatch[1]);
+    if (level === 1) return { min: 18000, max: 56900, hasParsed: true };
+    if (level === 2) return { min: 19900, max: 63200, hasParsed: true };
+    if (level === 3) return { min: 21700, max: 69100, hasParsed: true };
+    if (level === 4) return { min: 25500, max: 81100, hasParsed: true };
+    if (level === 5) return { min: 29200, max: 92300, hasParsed: true };
+    if (level === 6) return { min: 35400, max: 112400, hasParsed: true };
+    if (level === 7) return { min: 44900, max: 142400, hasParsed: true };
+    if (level === 8) return { min: 47600, max: 151100, hasParsed: true };
+    if (level === 9) return { min: 53100, max: 167800, hasParsed: true };
+    if (level >= 10) return { min: 56100, max: 177500, hasParsed: true };
+  }
+
+  return { min: 35000, max: 75000, hasParsed: false };
+}
+
+// Format number into INR Indian Rupees format
+const formatCurrency = (value: number) => {
+  return new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency: 'INR',
+    maximumFractionDigits: 0
+  }).format(value);
+};
 
 interface NotificationDetailModalProps {
   job: SarkariNotification | null;
@@ -438,6 +489,128 @@ export default function NotificationDetailModal({ job, onClose, isBookmarked, on
               </div>
             </div>
           </div>
+
+          {/* Salary Comparison Chart */}
+          {job.type === 'job' && (() => {
+            const parsed = parseSalary(job.salary);
+            const isLowTier = parsed.min < 30000;
+            const isMidTier = parsed.min >= 30000 && parsed.min < 50000;
+
+            const chartData = isLowTier ? [
+              { name: 'MTS (Group D)', 'Min Salary': 18000, 'Max Salary': 56900 },
+              { name: 'This Job', 'Min Salary': parsed.min, 'Max Salary': parsed.max },
+              { name: 'Clerk (Group C)', 'Min Salary': 21700, 'Max Salary': 69100 },
+              { name: 'Officer (Group B)', 'Min Salary': 44900, 'Max Salary': 142400 }
+            ] : isMidTier ? [
+              { name: 'Clerk (Group C)', 'Min Salary': 21700, 'Max Salary': 69100 },
+              { name: 'Assistant (Level-6)', 'Min Salary': 35400, 'Max Salary': 112400 },
+              { name: 'This Job', 'Min Salary': parsed.min, 'Max Salary': parsed.max },
+              { name: 'Gazetted (Group B)', 'Min Salary': 47600, 'Max Salary': 151100 }
+            ] : [
+              { name: 'Assistant (Level-6)', 'Min Salary': 35400, 'Max Salary': 112400 },
+              { name: 'Officer (Level-10)', 'Min Salary': 56100, 'Max Salary': 177500 },
+              { name: 'This Job', 'Min Salary': parsed.min, 'Max Salary': parsed.max },
+              { name: 'Senior (Group A)', 'Min Salary': 78800, 'Max Salary': 209200 }
+            ];
+
+            const formatYAxis = (value: number) => {
+              return `₹${(value / 1000).toFixed(0)}k`;
+            };
+
+            const CustomTooltip = ({ active, payload, label }: any) => {
+              if (active && payload && payload.length) {
+                return (
+                  <div className="bg-slate-950 border border-slate-800 p-3 rounded-xl shadow-2xl text-xs font-sans text-slate-200">
+                    <p className="font-black text-slate-400 mb-2 uppercase tracking-wide text-[9px]">{label}</p>
+                    {payload.map((entry: any, index: number) => (
+                      <p key={index} className="flex items-center gap-2 py-0.5" style={{ color: entry.color }}>
+                        <span className="font-bold">{entry.name}:</span>
+                        <span className="font-extrabold">{formatCurrency(entry.value)}</span>
+                      </p>
+                    ))}
+                  </div>
+                );
+              }
+              return null;
+            };
+
+            return (
+              <div id="salary-distribution-card" className="p-4 sm:p-5 bg-slate-950/40 rounded-xl border border-slate-800/80 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
+                  <div>
+                    <h5 className="text-xs uppercase font-black tracking-widest text-slate-300 flex items-center gap-1.5">
+                      <TrendingUp className="h-4 w-4 text-emerald-400" /> Salary Distribution Analysis
+                    </h5>
+                    <p className="text-[10px] text-slate-500 font-bold mt-0.5">
+                      Comparing this job against standard government grade structures
+                    </p>
+                  </div>
+                  {parsed.hasParsed ? (
+                    <span className="text-[9px] font-black uppercase tracking-wider bg-emerald-950/40 text-emerald-400 border border-emerald-800/60 px-2 py-0.5 rounded-full self-start sm:self-center">
+                      Auto-Parsed
+                    </span>
+                  ) : (
+                    <span className="text-[9px] font-black uppercase tracking-wider bg-slate-800 text-slate-400 border border-slate-700 px-2 py-0.5 rounded-full self-start sm:self-center">
+                      Estimated Range
+                    </span>
+                  )}
+                </div>
+
+                {/* Recharts Container */}
+                <div className="w-full h-[220px] font-sans">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={chartData}
+                      layout="vertical"
+                      margin={{ top: 5, right: 10, left: -10, bottom: 5 }}
+                      barGap={2}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" horizontal={true} vertical={false} />
+                      <XAxis 
+                        type="number" 
+                        tickFormatter={formatYAxis} 
+                        tick={{ fill: '#94a3b8', fontSize: 10, fontWeight: 700 }}
+                        axisLine={{ stroke: '#334155' }}
+                        tickLine={{ stroke: '#334155' }}
+                        domain={[0, 'dataMax + 10000']}
+                      />
+                      <YAxis 
+                        dataKey="name" 
+                        type="category" 
+                        tick={{ fill: '#e2e8f0', fontSize: 10, fontWeight: 800 }}
+                        axisLine={{ stroke: '#334155' }}
+                        tickLine={{ stroke: '#334155' }}
+                        width={130}
+                      />
+                      <Tooltip content={<CustomTooltip />} cursor={{ fill: 'rgba(30, 41, 59, 0.3)' }} />
+                      <Legend 
+                        iconType="circle" 
+                        iconSize={8}
+                        wrapperStyle={{ fontSize: 10, fontWeight: 700, paddingTop: 10 }}
+                      />
+                      <Bar name="Min Base Pay" dataKey="Min Salary">
+                        {chartData.map((entry, index) => (
+                          <Cell key={`cell-min-${index}`} fill={entry.name === 'This Job' ? '#60a5fa' : '#1e3a8a'} />
+                        ))}
+                      </Bar>
+                      <Bar name="Max Base Pay" dataKey="Max Salary">
+                        {chartData.map((entry, index) => (
+                          <Cell key={`cell-max-${index}`} fill={entry.name === 'This Job' ? '#34d399' : '#064e3b'} />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+
+                <div className="text-[10px] text-slate-500 leading-relaxed font-semibold bg-slate-900/50 p-2.5 rounded-lg border border-slate-800/50 flex items-start gap-1.5">
+                  <HelpCircle className="h-3.5 w-3.5 text-slate-400 shrink-0 mt-0.5" />
+                  <span>
+                    Ranges compare the base pay scale limits. Actual starting emoluments of <strong>{formatCurrency(parsed.min)}</strong> may include additional Dearness Allowance (DA), House Rent Allowance (HRA), Transport Allowance, and other central government/state allowances.
+                  </span>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Educational Criteria */}
           <div>

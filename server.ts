@@ -3,12 +3,208 @@ import path from "path";
 import fs from "fs/promises";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, Type } from "@google/genai";
+import cron from "node-cron";
+import * as cheerio from "cheerio";
 import { SARKARI_DATA } from "./src/data/sarkariData";
 
 const app = express();
 const PORT = 3000;
 
 const DYNAMIC_DATA_PATH = path.join(process.cwd(), "src", "data", "synced_sarkari_data.json");
+
+// --- Automatic 30-Minute Cheerio Updates Cache ---
+type UpdateCategory =
+  | "Result"
+  | "Admit Card"
+  | "Latest Job"
+  | "Answer Key"
+  | "Syllabus"
+  | "Admission";
+
+interface CachedUpdateItem {
+  title: string;
+  url: string;
+  category: UpdateCategory;
+  fetchedAt: string;
+  isNew: boolean;
+  source: string;
+}
+
+const SYNC_SOURCE_URL = process.env.SYNC_SOURCE_URL || "https://sarkariresult.com.cm/";
+const SYNC_USER_AGENT = "SarkariResultGovt-AutoSync/1.0 (+https://sarkariresultgovt.online; automated-data-sync)";
+const SYNC_TIMEOUT_MS = 10_000;
+
+const updatesCache: {
+  items: CachedUpdateItem[];
+  lastSyncedAt: string | null;
+  lastError: string | null;
+  sourceUrl: string;
+  previousUrls: Set<string>;
+  hasCompletedFirstSync: boolean;
+  isSyncing: boolean;
+} = {
+  items: [],
+  lastSyncedAt: null,
+  lastError: null,
+  sourceUrl: SYNC_SOURCE_URL,
+  previousUrls: new Set<string>(),
+  hasCompletedFirstSync: false,
+  isSyncing: false,
+};
+
+let initialSyncPromise: Promise<void> | null = null;
+
+function matchSectionCategory(rawText: string): UpdateCategory | null {
+  const normalized = rawText.replace(/\s+/g, " ").trim().toLowerCase();
+  if (!normalized || normalized.length > 40) return null;
+  if (/^results?$/.test(normalized)) return "Result";
+  if (/^admit\s*cards?$/.test(normalized)) return "Admit Card";
+  if (/^latest\s*jobs?$/.test(normalized)) return "Latest Job";
+  if (/^answer\s*keys?$/.test(normalized)) return "Answer Key";
+  if (/^syllabus$/.test(normalized)) return "Syllabus";
+  if (/^admissions?$/.test(normalized)) return "Admission";
+  return null;
+}
+
+function parseUpdatesWithCheerio(
+  html: string,
+  baseUrl: string,
+  fetchedAt: string,
+  previousUrls: Set<string>,
+  hasCompletedFirstSync: boolean
+): CachedUpdateItem[] {
+  const $ = cheerio.load(html);
+  const parsedItems: CachedUpdateItem[] = [];
+  const seenUrls = new Set<string>();
+  const processedLists = new Set<unknown>();
+  const defaultSource = (() => {
+    try {
+      return new URL(baseUrl).hostname.replace(/^www\./, "");
+    } catch {
+      return "sarkariresult.com.cm";
+    }
+  })();
+
+  $("h1, h2, h3, h4, h5, h6, p, th, strong, b, div, span").each((_, el) => {
+    // Skip container elements that wrap lists or sub-headings
+    if ($(el).find("ul, ol, table").length > 0) return;
+
+    const category = matchSectionCategory($(el).text());
+    if (!category) return;
+
+    // Locate the list immediately following this section heading
+    let listEl = $(el).nextAll("ul, ol").first();
+    if (!listEl.length) {
+      const nextSib = $(el).next();
+      if (nextSib.length) {
+        listEl = nextSib.is("ul, ol") ? nextSib : nextSib.find("ul, ol").first();
+      }
+    }
+    if (!listEl.length) {
+      const parentNext = $(el).parent().nextAll("ul, ol, div").first();
+      if (parentNext.length) {
+        listEl = parentNext.is("ul, ol") ? parentNext : parentNext.find("ul, ol").first();
+      }
+    }
+
+    if (!listEl.length || processedLists.has(listEl[0])) return;
+    processedLists.add(listEl[0]);
+
+    listEl.find("a").each((__, anchor) => {
+      const title = $(anchor).text().replace(/\s+/g, " ").trim();
+      const rawHref = ($(anchor).attr("href") || "").trim();
+
+      if (!title || !rawHref || rawHref === "#" || /^javascript:/i.test(rawHref) || /^mailto:/i.test(rawHref)) {
+        return;
+      }
+
+      let resolvedUrl: string;
+      try {
+        resolvedUrl = new URL(rawHref, baseUrl).toString();
+      } catch {
+        return;
+      }
+
+      if (!/^https?:\/\//i.test(resolvedUrl)) return;
+      if (seenUrls.has(resolvedUrl)) return;
+      seenUrls.add(resolvedUrl);
+
+      let source = defaultSource;
+      try {
+        source = new URL(resolvedUrl).hostname.replace(/^www\./, "") || defaultSource;
+      } catch {
+        source = defaultSource;
+      }
+
+      parsedItems.push({
+        title,
+        url: resolvedUrl,
+        category,
+        fetchedAt,
+        isNew: hasCompletedFirstSync ? !previousUrls.has(resolvedUrl) : false,
+        source,
+      });
+    });
+  });
+
+  return parsedItems;
+}
+
+async function syncUpdatesCache(): Promise<void> {
+  if (updatesCache.isSyncing) return;
+  updatesCache.isSyncing = true;
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), SYNC_TIMEOUT_MS);
+
+  try {
+    console.log(`[updates-sync] Fetching ${updatesCache.sourceUrl} (timeout ${SYNC_TIMEOUT_MS}ms)...`);
+    const response = await fetch(updatesCache.sourceUrl, {
+      signal: controller.signal,
+      headers: {
+        "User-Agent": SYNC_USER_AGENT,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+      },
+    });
+
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} ${response.statusText}`);
+    }
+
+    const html = await response.text();
+    const fetchedAt = new Date().toISOString();
+    const parsed = parseUpdatesWithCheerio(
+      html,
+      updatesCache.sourceUrl,
+      fetchedAt,
+      updatesCache.previousUrls,
+      updatesCache.hasCompletedFirstSync
+    );
+
+    if (parsed.length === 0) {
+      throw new Error("Parsed 0 items from source page sections");
+    }
+
+    updatesCache.items = parsed;
+    updatesCache.lastSyncedAt = fetchedAt;
+    updatesCache.lastError = null;
+    updatesCache.previousUrls = new Set(parsed.map((item) => item.url));
+    updatesCache.hasCompletedFirstSync = true;
+
+    const newCount = parsed.filter((item) => item.isNew).length;
+    console.log(`[updates-sync] Synced ${parsed.length} items (${newCount} new since last sync) at ${fetchedAt}`);
+  } catch (error: any) {
+    const message = error?.name === "AbortError"
+      ? `Fetch timed out after ${SYNC_TIMEOUT_MS}ms`
+      : error?.message || String(error);
+    updatesCache.lastError = message;
+    console.error(`[updates-sync] Sync failed; keeping last good cache (${updatesCache.items.length} items):`, message);
+  } finally {
+    clearTimeout(timeoutId);
+    updatesCache.isSyncing = false;
+  }
+}
 
 // Helper to load current notifications list
 async function getNotifications() {
@@ -458,7 +654,8 @@ function getGeminiClient(): GoogleGenAI {
       httpOptions: {
         headers: {
           'User-Agent': 'aistudio-build',
-        }
+        },
+        timeout: 10000
       }
     });
   }
@@ -693,6 +890,66 @@ app.get("/api/notifications", async (req, res) => {
   } catch (error: any) {
     console.error("Get notifications error:", error);
     res.status(500).json({ error: "Failed to load notifications list" });
+  }
+});
+
+// 3.5. GET CACHED CHEERIO UPDATES ENDPOINT
+app.get("/api/updates", async (req, res) => {
+  try {
+    if (!updatesCache.hasCompletedFirstSync && initialSyncPromise) {
+      await initialSyncPromise;
+    }
+
+    const rawCategory = typeof req.query.category === "string" ? req.query.category.trim() : "";
+    let filtered = updatesCache.items;
+
+    if (rawCategory && rawCategory.toLowerCase() !== "all") {
+      const normalizedQuery = rawCategory.toLowerCase().replace(/[-_]+/g, " ").trim();
+      const categoryAliases: Record<string, UpdateCategory> = {
+        "result": "Result",
+        "results": "Result",
+        "admit card": "Admit Card",
+        "admit cards": "Admit Card",
+        "latest job": "Latest Job",
+        "latest jobs": "Latest Job",
+        "job": "Latest Job",
+        "jobs": "Latest Job",
+        "answer key": "Answer Key",
+        "answer keys": "Answer Key",
+        "syllabus": "Syllabus",
+        "admission": "Admission",
+        "admissions": "Admission",
+      };
+      const targetCategory = categoryAliases[normalizedQuery];
+      if (targetCategory) {
+        filtered = updatesCache.items.filter((item) => item.category === targetCategory);
+      } else {
+        filtered = updatesCache.items.filter(
+          (item) => item.category.toLowerCase() === normalizedQuery
+        );
+      }
+    }
+
+    const sourceHost = (() => {
+      try {
+        return new URL(updatesCache.sourceUrl).hostname.replace(/^www\./, "");
+      } catch {
+        return "sarkariresult.com.cm";
+      }
+    })();
+
+    res.json({
+      updates: filtered,
+      total: filtered.length,
+      newCount: filtered.filter((item) => item.isNew).length,
+      lastSyncedAt: updatesCache.lastSyncedAt,
+      source: sourceHost,
+      sourceUrl: updatesCache.sourceUrl,
+      lastError: updatesCache.lastError,
+    });
+  } catch (error: any) {
+    console.error("Get updates error:", error);
+    res.status(500).json({ error: "Failed to load updates cache" });
   }
 });
 
@@ -1249,6 +1506,14 @@ async function initServer() {
 
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Sarkari Result Server running successfully on http://0.0.0.0:${PORT}`);
+  });
+
+  // Run initial sync once at startup and schedule every 30 minutes
+  initialSyncPromise = syncUpdatesCache();
+  cron.schedule("*/30 * * * *", () => {
+    syncUpdatesCache().catch((err) => {
+      console.error("[updates-sync] Cron execution error:", err);
+    });
   });
 }
 
